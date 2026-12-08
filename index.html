@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cross-League Showdown</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#16181d;--muted:#6b7280;--line:#e3e6eb;--a:#2563eb;--b:#e11d48;--win:#16a34a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b22;--text:#eceef2;--muted:#9aa3b2;--line:#2a2f3a;--a:#60a5fa;--b:#fb7185;--win:#4ade80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{padding:16px;max-width:900px;margin:0 auto}
+h1{margin:0 0 4px;font-size:22px}
+.sub{color:var(--muted);font-size:13px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+button,select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button.on{background:var(--text);color:var(--bg)}
+main{max-width:900px;margin:0 auto;padding:0 16px 40px}
+.tally{display:flex;justify-content:space-between;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:12px;font-weight:600}
+.tally .a{color:var(--a)}.tally .b{color:var(--b)}
+.game{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px;cursor:pointer}
+.team{min-width:0}.team.r{text-align:right}
+.nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rk{color:var(--muted);font-size:12px}
+.pts{font-variant-numeric:tabular-nums;font-size:18px;font-weight:700;text-align:center;white-space:nowrap}
+.lead{color:var(--win)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.col{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.col h3{margin:0 0 2px;font-size:16px}
+.row{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+.row span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pos{color:var(--muted);font-size:11px;margin-right:6px}
+.tot{font-weight:700;display:flex;justify-content:space-between;padding-top:8px;border-top:2px solid var(--line);margin-top:4px}
+.big{display:flex;justify-content:space-between;font-size:28px;font-weight:800;margin:10px 0}
+.msg{padding:20px;text-align:center;color:var(--muted)}
+.err{color:var(--b)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Cross-League Showdown</h1>
+  <div class="sub" id="status">Loading…</div>
+  <div class="bar">
+    <button id="tAll" class="on">All games</button>
+    <button id="tOne">Matchup</button>
+    <select id="week" aria-label="Week"></select>
+    <select id="gamePick" aria-label="Game" style="display:none"></select>
+    <button id="lock">Lock pairings</button>
+    <button id="refresh">Refresh</button>
+  </div>
+</header>
+<main id="main"><div class="msg">Loading…</div></main>
+
+<script>
+// ===== CONFIG =====
+const LEAGUES = ['1389738587108413440', '1389722203355877376'];
+const EXCLUDE = [/^team\s*14$/i, /cross\s*-?\s*league/i]; // placeholder teams to skip
+// ==================
+
+const API = 'https://api.sleeper.app/v1';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const j = u => fetch(API + u).then(r => { if (!r.ok) throw new Error('Sleeper returned ' + r.status); return r.json(); });
+const fmt = n => (Math.round((n || 0) * 100) / 100).toFixed(2);
+
+let S = { view: 'all', week: 1, games: [], leagues: [], sel: 0 };
+let players = null;
+
+function getLock() { try { return JSON.parse(localStorage.getItem('xl-pairs') || 'null'); } catch (e) { return null; } }
+function setLock(v) { try { v ? localStorage.setItem('xl-pairs', JSON.stringify(v)) : localStorage.removeItem('xl-pairs'); } catch (e) {} }
+
+async function loadLeague(id, week) {
+  const [lg, users, rosters, matchups] = await Promise.all([
+    j('/league/' + id), j(`/league/${id}/users`), j(`/league/${id}/rosters`), j(`/league/${id}/matchups/${week}`)
+  ]);
+  const um = {}; users.forEach(u => um[u.user_id] = u);
+  const mm = {}; (matchups || []).forEach(m => mm[m.roster_id] = m);
+  const teams = rosters.map(r => {
+    const u = um[r.owner_id] || {};
+    const s = r.settings || {};
+    return {
+      rid: r.roster_id, lid: id,
+      name: (u.metadata && u.metadata.team_name) || u.display_name || 'Team ' + r.roster_id,
+      owner: u.display_name || '',
+      w: s.wins || 0, l: s.losses || 0, t: s.ties || 0,
+      pf: (s.fpts || 0) + (s.fpts_decimal || 0) / 100,
+      m: mm[r.roster_id] || null
+    };
+  }).filter(t => !EXCLUDE.some(rx => rx.test(t.name) || rx.test(t.owner)));
+  teams.sort((a, b) => (b.w + b.t / 2) - (a.w + a.t / 2) || b.pf - a.pf);
+  teams.forEach((t, i) => t.rank = i + 1);
+  return { id, name: lg.name, teams };
+}
+
+function buildGames() {
+  const [A, B] = S.leagues;
+  const lock = getLock();
+  let pairs;
+  if (lock) {
+    const find = (L, rid) => L.teams.find(t => t.rid === rid);
+    pairs = lock.map(([a, b]) => [find(A, a), find(B, b)]).filter(p => p[0] && p[1]);
+  } else {
+    const n = Math.min(A.teams.length, B.teams.length, 13);
+    pairs = Array.from({ length: n }, (_, i) => [A.teams[i], B.teams[i]]);
+  }
+  S.games = pairs;
+  $('lock').textContent = lock ? 'Unlock pairings' : 'Lock pairings';
+}
+
+async function load() {
+  $('status').textContent = 'Updating…';
+  try {
+    S.leagues = await Promise.all(LEAGUES.map(id => loadLeague(id, S.week)));
+    buildGames();
+    $('status').textContent = `${S.leagues[0].name} vs ${S.leagues[1].name} · Week ${S.week} · updated ${new Date().toLocaleTimeString()}`;
+    render();
+  } catch (e) {
+    $('main').innerHTML = `<div class="msg err">Couldn't load Sleeper data: ${esc(e.message)}</div>`;
+    $('status').textContent = 'Error';
+  }
+}
+
+function render() {
+  const g = S.games;
+  const pick = $('gamePick');
+  pick.innerHTML = g.map((p, i) => `<option value="${i}">${p[0].rank}. ${esc(p[0].name)} vs ${esc(p[1].name)}</option>`).join('');
+  pick.value = S.sel;
+  pick.style.display = S.view === 'one' ? '' : 'none';
+  $('tAll').className = S.view === 'all' ? 'on' : '';
+  $('tOne').className = S.view === 'one' ? 'on' : '';
+  S.view === 'all' ? renderAll() : renderOne();
+}
+
+const pts = t => (t.m && t.m.points) || 0;
+
+function renderAll() {
+  let wa = 0, wb = 0, pa = 0, pb = 0;
+  g = S.games;
+  g.forEach(([a, b]) => { pa += pts(a); pb += pts(b); if (pts(a) > pts(b)) wa++; else if (pts(b) > pts(a)) wb++; });
+  const L = S.leagues;
+  let h = `<div class="tally"><span class="a">${esc(L[0].name)}: ${wa} W · ${fmt(pa)}</span><span class="b">${esc(L[1].name)}: ${wb} W · ${fmt(pb)}</span></div>`;
+  h += g.map(([a, b], i) => `
+    <div class="game" data-i="${i}">
+      <div class="team"><div class="nm">${esc(a.name)}</div><div class="rk">#${a.rank} · ${a.w}-${a.l}${a.t ? '-' + a.t : ''}</div></div>
+      <div class="pts"><span class="${pts(a) > pts(b) ? 'lead' : ''}">${fmt(pts(a))}</span> – <span class="${pts(b) > pts(a) ? 'lead' : ''}">${fmt(pts(b))}</span></div>
+      <div class="team r"><div class="nm">${esc(b.name)}</div><div class="rk">#${b.rank} · ${b.w}-${b.l}${b.t ? '-' + b.t : ''}</div></div>
+    </div>`).join('');
+  $('main').innerHTML = h || '<div class="msg">No teams found.</div>';
+  document.querySelectorAll('.game').forEach(el => el.onclick = () => { S.sel = +el.dataset.i; S.view = 'one'; render(); });
+}
+
+async function ensurePlayers() {
+  if (players) return;
+  try {
+    const c = JSON.parse(localStorage.getItem('xl-players') || 'null');
+    if (c && Date.now() - c.t < 864e5) { players = c.d; return; }
+  } catch (e) {}
+  try {
+    const raw = await j('/players/nfl');
+    players = {};
+    for (const id in raw) {
+      const p = raw[id];
+      if (!p.team && !p.active) continue;
+      players[id] = { full_name: p.full_name, first_name: p.first_name, last_name: p.last_name, position: p.position, team: p.team };
+    }
+    try { localStorage.setItem('xl-players', JSON.stringify({ t: Date.now(), d: players })); } catch (e) {}
+  } catch (e) { players = {}; }
+}
+
+function pname(id) {
+  const p = players && players[id];
+  if (!p) return { n: id, pos: '' };
+  return { n: p.full_name || ((p.first_name || '') + ' ' + (p.last_name || '')).trim() || id, pos: (p.position || '') + (p.team ? ' · ' + p.team : '') };
+}
+
+function col(t, cls) {
+  const m = t.m || {};
+  const st = m.starters || [], sp = m.starters_points || [];
+  const rows = st.map((id, i) => {
+    const p = pname(id);
+    return `<div class="row"><span><span class="pos">${esc(p.pos)}</span>${esc(p.n)}</span><b>${fmt(sp[i])}</b></div>`;
+  }).join('') || '<div class="row"><span>No lineup yet</span></div>';
+  return `<div class="col"><h3 style="color:var(--${cls})">${esc(t.name)}</h3><div class="rk">#${t.rank} · ${esc(t.owner)}</div>${rows}<div class="tot"><span>Total</span><span>${fmt(pts(t))}</span></div></div>`;
+}
+
+async function renderOne() {
+  const p = S.games[S.sel];
+  if (!p) { $('main').innerHTML = '<div class="msg">No game.</div>'; return; }
+  const draw = () => {
+    const [a, b] = p;
+    $('main').innerHTML = `<div class="big"><span class="${pts(a) > pts(b) ? 'lead' : ''}">${fmt(pts(a))}</span><span class="${pts(b) > pts(a) ? 'lead' : ''}">${fmt(pts(b))}</span></div><div class="cols">${col(a, 'a')}${col(b, 'b')}</div>`;
+  };
+  draw();
+  if (!players) { await ensurePlayers(); if (S.view === 'one' && S.games[S.sel] === p) draw(); }
+}
+
+// controls
+const wk = $('week');
+wk.innerHTML = Array.from({ length: 18 }, (_, i) => `<option value="${i + 1}">Week ${i + 1}</option>`).join('');
+wk.onchange = () => { S.week = +wk.value; load(); };
+$('tAll').onclick = () => { S.view = 'all'; render(); };
+$('tOne').onclick = () => { S.view = 'one'; render(); };
+$('gamePick').onchange = e => { S.sel = +e.target.value; renderOne(); };
+$('refresh').onclick = load;
+$('lock').onclick = () => {
+  if (getLock()) setLock(null);
+  else setLock(S.games.map(([a, b]) => [a.rid, b.rid]));
+  buildGames(); render();
+};
+
+(async function init() {
+  try { const st = await j('/state/nfl'); S.week = Math.min(18, Math.max(1, st.week || 1)); } catch (e) {}
+  wk.value = S.week;
+  await load();
+  setInterval(load, 60000);
+})();
+</script>
+</body>
+</html>
