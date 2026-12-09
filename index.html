@@ -58,6 +58,21 @@ main{padding-bottom:48px}
 .tot small{color:var(--mut);font-weight:500}
 .legend{font-size:12px;color:var(--mut);margin-top:12px}
 .msg{padding:24px;text-align:center;color:var(--mut)}.err{color:var(--bad)}
+
+.m{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh);overflow:hidden;padding-bottom:4px}
+.mhead,.mrow{display:grid;grid-template-columns:minmax(0,1fr) 36px minmax(0,1fr);gap:4px;align-items:center}
+.mhead{padding:12px 6px;border-bottom:2px solid var(--line)}
+.hd.a{border-left:4px solid var(--a);padding-left:8px}.hd.b{border-right:4px solid var(--b);padding-right:8px;text-align:right}
+.mrow{border-top:1px solid var(--line);padding:2px 4px}
+.cell{display:flex;gap:6px;align-items:center;justify-content:space-between;padding:6px;border-radius:8px;min-width:0;height:100%}
+.cell.b{flex-direction:row-reverse;text-align:right}
+.cell .inf{min-width:0;flex:1}
+.cell.hi{background:var(--goodbg)}.cell.lo{background:var(--badbg)}
+.cell.emp .n{color:var(--bad);font-weight:600}
+.cell .sc{white-space:nowrap}
+.mrow.tot{border-top:2px solid var(--line);font-weight:800;margin-top:4px}
+.notes{padding:0 10px}
+@media(max-width:720px){.cell{padding:5px 3px;gap:4px}.n{font-size:13.5px}.g{font-size:11px}.big .s{font-size:30px}}
 </style>
 </head>
 <body>
@@ -70,7 +85,7 @@ main{padding-bottom:48px}
     <button id="tAll" class="on">All games</button>
     <button id="tOne">Matchup</button>
     <select id="gamePick" aria-label="Game" style="display:none"></select>
-    <button id="lock">Lock pairings</button>
+    <button id="lock">Copy pairings</button>
     <button id="refresh">Refresh</button>
   </div>
   <div class="sub" id="status"></div>
@@ -81,7 +96,8 @@ main{padding-bottom:48px}
 // ===== CONFIG =====
 const LEAGUES = ['1389738587108413440', '1389722203355877376'];
 const EXCLUDE = [/^team\s*14$/i, /cross\s*-?\s*league/i]; // placeholder teams to skip
-const FORCE_WEEK = null; // null = always use Sleeper's current NFL week
+const FORCE_WEEK = 14; // frozen on week 14 (set to null to follow Sleeper's current week)
+const PAIRINGS = null; // fixed matchups: [[leagueA_roster_id, leagueB_roster_id], ...] (tap "Copy pairings" to generate)
 // ==================
 const API = 'https://api.sleeper.app/v1';
 const PROJ = 'https://api.sleeper.com/projections/nfl';
@@ -225,7 +241,7 @@ function perf(r) {
 }
 
 function buildGames() {
-  const [A, B] = S.leagues, lock = getLock();
+  const [A, B] = S.leagues, lock = PAIRINGS;
   let pairs;
   if (lock) {
     const f = (L, rid) => L.teams.find(t => t.rid === rid);
@@ -244,7 +260,7 @@ function buildGames() {
   pairs.forEach(p => p.forEach(t => t.lu = lineup(t)));
   const top = Math.max(0, ...pairs.flat().map(pts));
   pairs.flat().forEach(t => t.top = top > 0 && pts(t) === top);
-  $('lock').textContent = lock ? 'Unlock pairings' : 'Lock pairings';
+  $('lock').style.display = PAIRINGS ? 'none' : '';
 }
 
 async function load() {
@@ -300,31 +316,44 @@ function renderAll() {
   document.querySelectorAll('.game').forEach(el => el.onclick = () => { S.sel = +el.dataset.i; S.view = 'one'; render(); window.scrollTo(0, 0); });
 }
 
-function rowHTML(r) {
-  if (r.empty) return `<div class="row emp"><div class="slot">${esc(r.slot)}</div><div><div class="n">Empty slot</div><div class="g">No player set</div></div><div class="sc"><b>0.00</b></div></div>`;
+function cell(r, c) {
+  if (!r) return `<div class="cell ${c}"></div>`;
+  if (r.empty) return `<div class="cell ${c} emp"><div class="inf"><div class="n">Empty slot</div><div class="g">No player set</div></div><div class="sc"><b>0.00</b></div></div>`;
   const p = r.p, g = r.g;
   const nm = p.full_name || ((p.first_name || '') + ' ' + (p.last_name || '')).trim() || r.id;
   let line, chip = '';
   if (!g) line = 'Bye / no game';
   else {
-    line = `${g.home ? 'vs' : '@'} ${g.opp} · ${fmtT(g.t0)}`;
-    chip = g.st === 'pre' ? '<span class="chip">Upcoming</span>' : g.st === 'in' ? `<span class="chip live">🔒 LIVE ${esc(g.det)}</span>` : '<span class="chip fin">🔒 Final</span>';
+    line = `${g.home ? 'vs' : '@'} ${g.opp} ${fmtT(g.t0)}`;
+    chip = g.st === 'pre' ? '' : g.st === 'in' ? `<span class="chip live">🔒 LIVE ${esc(g.det)}</span>` : '<span class="chip fin">🔒 Final</span>';
   }
-  return `<div class="row ${perf(r)}"><div class="slot">${esc(r.slot)}</div><div style="min-width:0"><div class="n">${esc(nm)}</div><div class="g">${esc(p.position || '')} · ${esc(p.team || r.id)} · ${esc(line)}${chip}</div></div><div class="sc"><b>${fmt(r.a)}</b><small>proj ${r.pr == null ? '—' : fmt(r.pr)}</small></div></div>`;
+  return `<div class="cell ${c} ${perf(r)}"><div class="inf"><div class="n">${esc(nm)}</div><div class="g">${esc(p.position || '')} · ${esc(p.team || r.id)}</div><div class="g">${esc(line)}${chip}</div></div><div class="sc"><b>${fmt(r.a)}</b><small>proj ${r.pr == null ? '—' : fmt1(r.pr)}</small></div></div>`;
 }
 
-function col(t, c) {
-  const lu = t.lu; let note = '';
-  if (lu.fb) note = 'Showing the saved roster lineup because Sleeper has no lineup for this week. ' + t.diag;
-  else if (lu.empties === lu.rows.length) note = 'No lineup set. ' + t.diag;
-  return `<div class="col ${c}"><h3>${esc(t.name)}${t.top ? ' 🏆' : ''}</h3><div class="un">@${esc(t.owner)} · #${t.rank} · ${rec(t)}</div>${note ? `<div class="note">${esc(note)}</div>` : ''}${lu.rows.map(rowHTML).join('')}<div class="tot"><span>Total</span><span>${fmt(pts(t))} <small>proj ${fmt1(lu.proj)}</small></span></div></div>`;
+function head(t, c) {
+  return `<div class="hd ${c}"><div class="nm">${esc(t.name)}${t.top ? ' 🏆' : ''}</div><div class="un">@${esc(t.owner)}</div><div class="rk">#${t.rank} · ${rec(t)}</div></div>`;
+}
+
+function note(t) {
+  const lu = t.lu;
+  if (lu.fb) return `<div class="note">${esc(t.name)}: showing the saved roster lineup because Sleeper has no lineup for this week. ${esc(t.diag)}</div>`;
+  if (lu.empties === lu.rows.length) return `<div class="note">${esc(t.name)}: no lineup set. ${esc(t.diag)}</div>`;
+  return '';
 }
 
 function renderOne() {
   const p = S.games[S.sel];
   if (!p) { $('main').innerHTML = '<div class="msg">No game.</div>'; return; }
-  const [a, b] = p;
-  $('main').innerHTML = `<div class="big"><div class="s a ${pts(a) > pts(b) ? 'lead' : ''}">${fmt(pts(a))}</div><div class="pj">proj<br>${fmt1(a.lu.proj)} – ${fmt1(b.lu.proj)}</div><div class="s b ${pts(b) > pts(a) ? 'lead' : ''}">${fmt(pts(b))}</div></div><div class="cols">${col(a, 'a')}${col(b, 'b')}</div><div class="legend">Green = beating expectation, red = well behind it (compared to projection for the share of the game played). 🔒 = game has started and the player is locked.</div>`;
+  const [a, b] = p, ra = a.lu.rows, rb = b.lu.rows, n = Math.max(ra.length, rb.length);
+  let rows = '';
+  for (let i = 0; i < n; i++) {
+    const sa = ra[i] && ra[i].slot, sb = rb[i] && rb[i].slot;
+    rows += `<div class="mrow">${cell(ra[i], 'a')}<div class="slot">${esc(sa === sb || !sb ? sa : !sa ? sb : sa + '/' + sb)}</div>${cell(rb[i], 'b')}</div>`;
+  }
+  const tot = (t, c) => `<div class="cell ${c}"><div class="inf"><div class="g">proj ${fmt1(t.lu.proj)}</div></div><div class="sc"><b>${fmt(pts(t))}</b></div></div>`;
+  $('main').innerHTML = `<div class="big"><div class="s a ${pts(a) > pts(b) ? 'lead' : ''}">${fmt(pts(a))}</div><div class="pj">proj<br>${fmt1(a.lu.proj)} – ${fmt1(b.lu.proj)}</div><div class="s b ${pts(b) > pts(a) ? 'lead' : ''}">${fmt(pts(b))}</div></div>
+  <div class="m"><div class="mhead">${head(a, 'a')}<div></div>${head(b, 'b')}</div><div class="notes">${note(a)}${note(b)}</div>${rows}<div class="mrow tot">${tot(a, 'a')}<div class="slot">TOT</div>${tot(b, 'b')}</div></div>
+  <div class="legend">Green = beating expectation, red = well behind it (compared to projection for the share of the game played). 🔒 = game has started and the player is locked.</div>`;
 }
 
 // controls
@@ -333,8 +362,8 @@ $('tOne').onclick = () => { S.view = 'one'; render(); };
 $('gamePick').onchange = e => { S.sel = +e.target.value; renderOne(); };
 $('refresh').onclick = load;
 $('lock').onclick = () => {
-  if (getLock()) setLock(null); else setLock(S.games.map(([a, b]) => [a.rid, b.rid]));
-  buildGames(); render();
+  const txt = 'const PAIRINGS = ' + JSON.stringify(S.games.map(([a, b]) => [a.rid, b.rid])) + ';';
+  (navigator.clipboard ? navigator.clipboard.writeText(txt).then(() => alert('Copied. Send it over or paste it into the file.')) : Promise.reject()).catch(() => prompt('Copy this:', txt));
 };
 load();
 setInterval(load, 60000);
